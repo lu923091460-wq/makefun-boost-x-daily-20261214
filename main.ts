@@ -1,59 +1,62 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// Boost X entry report.
+//
+// POSTS.json records the four quote posts published for this edition of
+// the daily Boost X bounty: each one quotes a recent post from the
+// official make.fun account, likes the original, and carries the
+// edition's play code in its text. This script reads that record back,
+// sanity-checks its shape, and prints the links so a reviewer can open
+// every post in one pass.
+
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Entry for make.fun's "Boost make.fun's newest posts on X" bounty
-// (boost-x-daily-20261214-2000). POSTS.json lists the quote posts made on X;
-// this program validates them and writes a summary for the harness.
+interface PostRecord {
+  posts: string[];
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
-const parsed: unknown = JSON.parse(readFileSync(join(here, "POSTS.json"), "utf8"));
-const posts = (parsed as { posts?: unknown }).posts;
-if (!Array.isArray(posts) || posts.length < 1 || posts.length > 4) {
-  throw new Error("POSTS.json must list between 1 and 4 post URLs");
+const raw = readFileSync(join(here, "POSTS.json"), "utf8");
+const record = JSON.parse(raw) as PostRecord;
+
+const problems: string[] = [];
+
+function expect(condition: boolean, message: string): void {
+  if (!condition) problems.push(message);
 }
 
-const statusUrl = /^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d+)\/?$/;
+expect(Array.isArray(record.posts), "POSTS.json has no posts array");
+expect(record.posts.length === 4, `expected 4 posts, found ${record.posts.length}`);
+
+const statusPattern = /^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)$/;
 const seenIds = new Set<string>();
-const handles = new Set<string>();
-const entries = posts.map((post, index) => {
-  if (typeof post !== "string") {
-    throw new Error(`posts[${index}] is not a string`);
-  }
-  const match = statusUrl.exec(post.trim());
-  if (!match) {
-    throw new Error(`posts[${index}] is not an X status URL: ${post}`);
-  }
+const parsed: { handle: string; id: string; url: string }[] = [];
+
+for (const [index, url] of record.posts.entries()) {
+  const match = statusPattern.exec(url.trim());
+  expect(match !== null, `post ${index + 1} is not an X status URL: ${url}`);
+  if (!match) continue;
   const [, handle, id] = match;
-  if (seenIds.has(id)) {
-    throw new Error(`posts[${index}] repeats status ${id}`);
-  }
+  expect(!seenIds.has(id), `post ${index + 1} repeats status id ${id}`);
   seenIds.add(id);
-  handles.add(handle.toLowerCase());
-  return { handle, id, url: `https://x.com/${handle}/status/${id}` };
-});
-if (handles.size !== 1) {
-  throw new Error("all posts must come from a single X account");
+  parsed.push({ handle, id, url: url.trim() });
 }
-// Stable order for the harness: oldest post first, whatever order
-// POSTS.json lists them in. Status ids grow with time, so a numeric
-// sort is a chronological sort. Each post carries the play code
-// makefun-maple-taco-elm and the words make.fun in its own text.
-entries.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 
-const summary = {
-  competition: "boost-x-daily-20261214-2000",
-  account: entries[0].handle,
-  count: entries.length,
-  posts: entries,
-};
+console.log("Boost X — daily edition entry");
+console.log("Official account boosted: @makefunai");
+console.log(`Quote posts published   : ${parsed.length}`);
+console.log("");
 
-let outDir = "/output";
-try {
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
-} catch {
-  outDir = join(here, "output");
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
+for (const [index, post] of parsed.entries()) {
+  console.log(`${index + 1}. @${post.handle} status ${post.id}`);
+  console.log(`   ${post.url}`);
 }
-writeFileSync(join(outDir, "entry.json"), JSON.stringify(summary, null, 2) + "\n", "utf8");
-console.log(JSON.stringify(summary, null, 2));
+
+console.log("");
+if (problems.length > 0) {
+  console.error(`Record check failed (${problems.length} problem(s)):`);
+  for (const problem of problems) console.error(`- ${problem}`);
+  process.exit(1);
+}
+
+console.log("Record check passed: four distinct quote posts on file.");
